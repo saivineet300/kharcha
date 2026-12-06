@@ -6,7 +6,7 @@
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" type="image/png" href="icons/icon-192.png">
 <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
-<meta name="theme-color" content="#f7fbf2">
+<meta name="theme-color" content="#f3f7f1">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="Kharcha">
@@ -26,7 +26,7 @@
 <div class="app" id="app">
   <div id="banner"></div>
   <main id="screen" class="screen">
-    <header class="topbar"><div class="brand"><span class="brand-mark" aria-hidden="true">₹</span><span>Kharcha</span></div></header>
+    <header class="topbar"><div class="brand"><img class="brand-mark" src="icons/icon-192.png" alt="" width="34" height="34"><span>Kharcha</span></div></header>
     <section class="hero hero--loading" aria-busy="true">
       <div class="hero-label">Opening your expense book…</div>
       <div class="hero-amount skeleton">₹ ——</div>
@@ -34,13 +34,14 @@
   </main>
   <button id="fab" class="fab" type="button" hidden></button>
   <nav class="navbar" aria-label="Main">
-    <div class="nav-brand"><span class="brand-mark" aria-hidden="true">₹</span><span>Kharcha</span></div>
+    <div class="nav-brand"><img class="brand-mark" src="icons/icon-192.png" alt="" width="34" height="34"><span>Kharcha</span></div>
     <button class="nav-fab" type="button" data-act="add"><span class="ms">add</span><span>Add expense</span></button>
     <button class="nav-item" type="button" data-act="tab" data-tab="home"><span class="nav-ind"><span class="ms">home</span></span><span class="nav-label">Home</span></button>
     <button class="nav-item" type="button" data-act="tab" data-tab="txns"><span class="nav-ind"><span class="ms">receipt_long</span></span><span class="nav-label">Activity</span></button>
+    <button class="nav-add" type="button" data-act="add" aria-label="Add expense"><span class="ms">add</span></button>
     <button class="nav-item" type="button" data-act="tab" data-tab="insights"><span class="nav-ind"><span class="ms">donut_large</span></span><span class="nav-label">Insights</span></button>
     <button class="nav-item" type="button" data-act="tab" data-tab="plan"><span class="nav-ind"><span class="ms">savings</span></span><span class="nav-label">Plan</span></button>
-    <button class="nav-item" type="button" data-act="tab" data-tab="tools"><span class="nav-ind"><span class="ms">calculate</span></span><span class="nav-label">Tools</span></button>
+    <button class="nav-item nav-tools" type="button" data-act="tab" data-tab="tools"><span class="nav-ind"><span class="ms">calculate</span></span><span class="nav-label">Tools</span></button>
   </nav>
 </div>
 <div id="sheets"></div>

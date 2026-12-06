@@ -10,3 +10,6 @@ window.KHARCHA_FIREBASE = {
   messagingSenderId: '893581353074',
   appId: '1:893581353074:web:b82123574ea2331232e2eb',
 };
+
+// The website's address, for links the Android app shares (such as shared-book invitations).
+window.KHARCHA_SITE = 'https://saivineet300.github.io/kharcha/';

@@ -54,14 +54,16 @@ On a phone, open the same address and choose **Add to Home Screen** (Safari) or 
 
 ## Android app (APK)
 
-The `mobile/` folder packages the same app as an Android APK with [Capacitor](https://capacitorjs.com). It works fully offline.
+The `mobile/` folder packages the same app as an Android APK with [Capacitor](https://capacitorjs.com). It works offline, and it can save your book online in the same account as the website.
 
 - **Install:** on your phone, open the [latest release](https://github.com/saivineet300/kharcha/releases/latest), tap the `.apk` file under **Assets** to download it, then open it. Android asks you to allow installing from that app (Files, Drive or Chrome) the first time.
-- **Where data lives:** your book is saved as files inside the app's private storage on the phone. After every change, a full backup is also written to **Documents/Kharcha** on the phone: the latest copy plus one per day for the past week. If you uninstall the app or move to a new phone, install Kharcha again, then go to **Settings → Restore from backup** and pick that file.
+- **Save your book online:** sign in with your email and a password. Use the same email as on the website to open the same book; changes sync both ways, and the book stays safe if the phone is lost. If you use Google on the website, get a password either from **Forgot or never set a password?** on the app's sign-in screen, or on the website under your photo → **Password for the Android app**. The first time you sign in, the app offers to copy the book already on the phone into your account. It adds only entries the account doesn't have, and removes nothing. You can do this again later from **Settings → Add data saved on this phone**.
+- **One-time Firebase step for this:** in the Firebase console, open **Authentication → Sign-in method → Add new provider → Email/Password**, switch it on and save.
+- **Without signing in:** choose **Use on this phone without signing in**, and the book is kept only on the phone, as before. **Settings → Sign in to save online** switches later.
+- **Backup files:** either way, after every change a full backup is also written to **Documents/Kharcha** on the phone: the latest copy plus one per day for the past week. To restore one, go to **Settings → Restore from backup** and pick that file.
 - **Export and Back up** save to Documents/Kharcha and open Android's share menu, so you can send the file to Drive, WhatsApp or email.
 - **Updates keep your data,** as long as the new APK is signed with the same key. The key is stored on the computer that built the app at `~/.kharcha/` and isn't in this repository. Back that folder up: without it, a new version can't install over the old one.
 - **Moving from 1.0 to 1.1:** version 1.0 was signed with a key that has since been lost, so 1.1 can't install over it. In 1.0, open **Settings → Back up data** first. Then uninstall 1.0, install 1.1, and use **Settings → Restore from backup** to pick that file from Documents/Kharcha. Later versions install over 1.1 normally.
-- Google sign-in and syncing inside the Android app come next, after the Firebase project is set up. Until then, the app keeps everything on the phone.
 
 To rebuild the APK after changing the web app (needs Node.js, JDK 21 and the Android SDK):
 
@@ -72,6 +74,8 @@ npm run apk
 ```
 
 The signed APK is written to `mobile/android/app/build/outputs/apk/release/app-release.apk`.
+
+`mobile/firebase/` holds Firebase's code (version 12.19.0, from `https://www.gstatic.com/firebasejs/12.19.0/`) with its imports pointed at each other, so the app signs in without downloading it. If you change `FB_SDK` in `app.js`, replace these files with the same version.
 
 ## Friends: paying for each other
 

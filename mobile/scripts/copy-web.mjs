@@ -1,5 +1,5 @@
 // Copies the website (the folder above mobile/) into mobile/www for the Android app.
-// The app gets bundled fonts instead of Google Fonts links so it works offline from the first launch,
+// The app gets bundled fonts instead of Google Fonts links, and its own copy of Firebase, so it works offline from the first launch,
 // and no service worker, because the files already live inside the app.
 import { cpSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -15,6 +15,9 @@ for (const f of ['app.css', 'app.js', 'firebase-config.js', 'manifest.webmanifes
   cpSync(join(site, f), join(www, f), { recursive: true });
 }
 cpSync(join(mobile, 'fonts'), join(www, 'fonts'), { recursive: true });
+// Firebase (sign-in and online sync), bundled so the app starts without internet. These are the
+// files from https://www.gstatic.com/firebasejs/12.19.0/ with their imports pointed at each other.
+cpSync(join(mobile, 'firebase'), join(www, 'firebase'), { recursive: true });
 
 let html = readFileSync(join(site, 'index.html'), 'utf8');
 const before = html;

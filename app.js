@@ -30,9 +30,10 @@
   // Inside the Android app (Capacitor), data is saved as files in the app's private storage.
   const CAP = (() => { try { const c = window.Capacitor; return c && typeof c.isNativePlatform === 'function' && c.isNativePlatform() ? c : null; } catch { return null; } })();
   const nativePlugin = (name) => (CAP && CAP.Plugins && CAP.Plugins[name]) || null;
-  // Google sign-in inside the Android app needs a native sign-in plugin, so for now the app keeps its book on the phone.
-  const FB_CONFIG = !IN_CLAUDE && !CAP && window.KHARCHA_FIREBASE && window.KHARCHA_FIREBASE.apiKey ? window.KHARCHA_FIREBASE : null;
-  const FB_SDK = 'https://www.gstatic.com/firebasejs/12.19.0';
+  // The Android app signs in with email and password (Google's sign-in window doesn't open inside
+  // apps) and carries its own copy of the Firebase code, so it starts without internet.
+  const FB_CONFIG = !IN_CLAUDE && window.KHARCHA_FIREBASE && window.KHARCHA_FIREBASE.apiKey ? window.KHARCHA_FIREBASE : null;
+  const FB_SDK = CAP ? './firebase' : 'https://www.gstatic.com/firebasejs/12.19.0';
   const session = { mode: 'local', user: null, books: [], invites: [], bookId: 'personal', book: null, unsubs: [], openSeq: 0 };
   let fb = null;
   // JSON with sorted keys, so a document read back from a server compares equal to the local copy.
@@ -315,7 +316,7 @@
   let backupTimer = null;
   const backupPayload = () => ({ app: 'kharcha', v: 1, exportedAt: new Date().toISOString(), data: { txns: state.txns, budgets: state.budgets, goals: state.goals, bills: state.bills, splits: state.splits, customCats: state.customCats, friends: state.friends, settings: state.settings } });
   function scheduleAutoBackup() {
-    if (store.kind !== 'phone' || state.sample) return;
+    if (!CAP || !state.loaded || state.sample) return;
     clearTimeout(backupTimer);
     backupTimer = setTimeout(autoBackup, 3000);
   }
@@ -389,21 +390,22 @@
     return docs;
   }
   const hasBook = (docs) => !!docs.meta || !!docs['meta/main'] || Object.keys(docs).some((k) => k.startsWith('tx-') || k.startsWith('txns/'));
-  function applyDocs(docs) {
+  // A stored book (either layout) as clean data.
+  function docsToData(docs) {
     if (Object.keys(docs).some((k) => k.includes('/'))) {
       const m = docs['meta/main'] || {};
       const pick = (col) => Object.keys(docs).filter((k) => k.startsWith(col + '/')).map((k) => ({ ...docs[k], id: k.slice(col.length + 1) }));
-      const data = { settings: m.settings, budgets: m.budgets, customCats: m.customCats, friends: m.friends, txns: pick('txns'), goals: pick('goals'), bills: pick('bills'), splits: pick('splits') };
-      Object.assign(state, sanitizeData(data), { sample: false, started: true });
-      return;
+      return sanitizeData({ settings: m.settings, budgets: m.budgets, customCats: m.customCats, friends: m.friends, txns: pick('txns'), goals: pick('goals'), bills: pick('bills'), splits: pick('splits') });
     }
     const m = docs.meta || {};
-    const data = {
+    return sanitizeData({
       settings: m.settings, budgets: m.budgets, customCats: m.customCats, friends: m.friends,
       goals: docs.goals && docs.goals.items, bills: docs.bills && docs.bills.items, splits: docs.splits && docs.splits.items,
       txns: Object.keys(docs).filter((k) => k.startsWith('tx-')).flatMap((k) => (docs[k] && docs[k].items) || []),
-    };
-    Object.assign(state, sanitizeData(data), { sample: false, started: true });
+    });
+  }
+  function applyDocs(docs) {
+    Object.assign(state, docsToData(docs), { sample: false, started: true });
   }
   function sanitizeData(d) {
     const str = (v, max = 80) => String(v ?? '').slice(0, max);
@@ -544,7 +546,7 @@
       applyDocTo(state.sample && sampleStash ? sampleStash : state, key, data);
       touched = true;
     }
-    if (touched) scheduleRender();
+    if (touched) { scheduleRender(); scheduleAutoBackup(); }
   }
   function applyDocTo(target, key, data) {
     const slash = key.indexOf('/');
@@ -881,7 +883,7 @@
     return `<span class="pill ok">${ic('check_circle')}${esc(money(limit - spent, { whole: true }))} left</span>`;
   }
 
-  const BRAND = '<span class="brand-mark" aria-hidden="true">₹</span><span>Kharcha</span>';
+  const BRAND = '<img class="brand-mark" src="icons/icon-192.png" alt="" width="34" height="34"><span>Kharcha</span>';
   const isWide = () => window.matchMedia('(min-width: 840px)').matches;
   // A layout slot: on phones every slot stacks in its order number; on wide screens slots sit in two columns.
   const slot = (html, n) => (html ? `<div class="slot o${n}">${html}</div>` : '');
@@ -897,7 +899,9 @@
     const head = ui.tab === 'home'
       ? `<div class="brand only-mobile">${BRAND}</div><h1 class="only-desktop">${esc(title)}</h1>`
       : `<h1>${esc(title)}</h1>`;
-    return `<header class="topbar">${head}${extra}${accountControls()}</header>`;
+    // On phones the calculator and money tools open from here; on computers they're in the side menu.
+    const tools = `<button class="icon-btn only-mobile" type="button" data-act="tab" data-tab="tools" aria-label="Calculator and money tools" aria-pressed="${ui.tab === 'tools'}">${ic('calculate')}</button>`;
+    return `<header class="topbar">${head}${extra}${tools}${accountControls()}</header>`;
   }
   const exportBtn = () => `<button class="icon-btn" type="button" data-act="export" aria-label="Export to CSV">${ic('download')}</button>`;
 
@@ -917,7 +921,6 @@
     $$('.nav-item').forEach((b) => b.setAttribute('aria-current', b.dataset.tab === ui.tab ? 'page' : 'false'));
     const fab = $('#fab');
     let f = null;
-    if (ui.tab === 'home' || ui.tab === 'txns') f = { label: 'Add expense', icon: 'add', act: 'add' };
     if (ui.tab === 'plan') {
       f = { budgets: { label: 'Edit budgets', icon: 'edit', act: 'edit-budgets' }, goals: { label: 'New goal', icon: 'add', act: 'add-goal' }, bills: { label: 'Add bill', icon: 'add', act: 'add-bill' }, split: { label: 'Split a bill', icon: 'add', act: 'add-split' } }[ui.plan];
     }
@@ -939,7 +942,13 @@
     if (ui.tab === 'tools') updateCalc();
     drawCharts(screen);
     updateChrome();
-    if (lastTab !== ui.tab) { window.scrollTo(0, 0); lastTab = ui.tab; }
+    if (lastTab !== ui.tab) {
+      window.scrollTo(0, 0);
+      lastTab = ui.tab;
+      screen.classList.remove('enter');
+      void screen.offsetWidth;
+      screen.classList.add('enter');
+    }
     // Open pages that show live numbers (a friend's balance) redraw with the new data.
     sheets.forEach((sh) => { if (sh.onData) sh.onData(); });
   }
@@ -2990,7 +2999,8 @@
   function storageLine() {
     if (session.mode === 'firebase' && session.book) return { icon: 'group', text: `Shared book: everyone in “${session.book.name}” sees and edits these entries, budgets and bills.` };
     if (state.sample) return { icon: 'science', text: 'Sample data is showing and isn’t saved. Your first entry starts your own book.' };
-    if (store.kind === 'firebase') return { icon: 'cloud_done', text: `Synced to your Google account (${session.user.email}). Sign in on any phone or computer to see the same book.` };
+    if (store.kind === 'firebase' && CAP) return { icon: 'cloud_done', text: `Saved online in your account (${session.user.email}) and synced with the website. This phone also keeps a backup copy in Documents/Kharcha.` };
+    if (store.kind === 'firebase') return { icon: 'cloud_done', text: `Synced to your account (${session.user.email}). Sign in on any phone or computer to see the same book.` };
     if (store.kind === 'cloud') return { icon: 'cloud_done', text: 'Saved to your Claude account. Open this page on your phone or computer to see the same book.' };
     if (store.kind === 'phone') {
       const when = backupInfo.at ? ` Last backup ${new Date(backupInfo.at).toLocaleTimeString(cur.locale, { hour: 'numeric', minute: '2-digit' })}.` : '';
@@ -3011,7 +3021,8 @@
           ? `<button class="set-item" type="button" data-act="account">${ic('manage_accounts')}<span class="li-main"><span>Account & books</span><small>${esc(session.user.email)}</small></span>${ic('chevron_right')}</button>`
           : `<div class="set-group"><h3>You</h3>
           <label class="field"><span>Your name (for the greeting)</span><input id="st-name" maxlength="40" autocomplete="off" value="${esc(state.settings.name)}" placeholder="Optional"></label>
-          ${FB_CONFIG ? `<button class="set-item" type="button" data-act="sign-in">${G_LOGO}<span class="li-main"><span>Sign in with Google</span><small>Sync across devices and share books with family</small></span>${ic('chevron_right')}</button>` : ''}</div>`}
+          ${FB_CONFIG && CAP ? `<button class="set-item" type="button" data-act="sign-in">${ic('cloud_done')}<span class="li-main"><span>Sign in to save online</span><small>Keeps your book safe in your account if you lose this phone, and syncs it with the website</small></span>${ic('chevron_right')}</button>` : ''}
+          ${FB_CONFIG && !CAP ? `<button class="set-item" type="button" data-act="sign-in">${G_LOGO}<span class="li-main"><span>Sign in with Google</span><small>Sync across devices and share books with family</small></span>${ic('chevron_right')}</button>` : ''}</div>`}
         <div class="set-group"><h3>Appearance</h3>
           <div class="seg" role="group" aria-label="Theme">${['system', 'light', 'dark'].map((t) => `<button type="button" data-theme-opt="${t}" aria-pressed="${ui.theme === t}">${ic('check')}${t[0].toUpperCase() + t.slice(1)}</button>`).join('')}</div></div>
         <div class="set-group"><h3>Money</h3>
@@ -3023,9 +3034,10 @@
           <button class="set-item" type="button" data-set="csv">${ic('table_view')}<span class="li-main"><span>Export to CSV</span><small>Opens in Excel or Google Sheets</small></span></button>
           <button class="set-item" type="button" data-set="backup">${ic('backup')}<span class="li-main"><span>Back up data</span><small>Save everything as one file</small></span></button>
           <label class="set-item" style="cursor:pointer">${ic('settings_backup_restore')}<span class="li-main"><span>Restore from backup</span><small>Replaces what’s here with the file’s data</small></span><input type="file" id="st-restore" accept="${CAP ? '*/*' : 'application/json,.json'}" hidden></label>
+          ${session.mode === 'firebase' && !session.book ? `<button class="set-item" type="button" data-set="import-device">${ic('settings_backup_restore')}<span class="li-main"><span>Add data saved on this ${deviceWord()}</span><small>Copies entries kept here before you signed in into your account. Nothing is removed.</small></span></button>` : ''}
           ${session.book ? '' : `<button class="set-item" type="button" data-set="sample">${ic('science')}<span class="li-main"><span>Show sample data</span><small>Explore with example entries. Nothing is saved.</small></span></button>`}
           ${session.mode !== 'firebase' || !session.book || session.book.owner === session.user.uid ? `<button class="set-item danger" type="button" data-set="wipe">${ic('delete_forever')}<span class="li-main"><span>Delete all data${session.book ? ' in this book' : ''}</span><small>Removes every entry, budget, bill, goal and split${session.book ? ' for everyone in it' : ''}</small></span></button>` : ''}</div>
-        <p class="hint" style="text-align:center">Kharcha · version 1.2</p>`,
+        <p class="hint" style="text-align:center">Kharcha · version 1.4</p>`,
       onMount(el) {
         el.addEventListener('change', async (e) => {
           if (e.target.id === 'st-name') commit(() => { state.settings.name = e.target.value.trim().slice(0, 40); }, { keepSample: true });
@@ -3060,6 +3072,7 @@
           if (act === 'cats') openCategories();
           if (act === 'csv') exportCsv('all');
           if (act === 'backup') backup();
+          if (act === 'import-device') { sheet.close(); offerDeviceImport({ fromSettings: true }); }
           if (act === 'sample') {
             if (state.sample) { sheet.close(); return; }
             if (!(await confirmDialog('Show sample data?', 'Your own data stays saved. Tap “Show my data” in the banner to go back to it.', 'Show samples'))) return;
@@ -3235,7 +3248,8 @@
       import(`${FB_SDK}/firebase-firestore.js`),
     ]);
     const app = appMod.initializeApp(FB_CONFIG);
-    const auth = A.getAuth(app);
+    // No Google pop-up or redirect inside the app, so it needs nothing for them.
+    const auth = CAP ? A.initializeAuth(app, { persistence: [A.indexedDBLocalPersistence, A.browserLocalPersistence] }) : A.getAuth(app);
     let db;
     try {
       db = F.initializeFirestore(app, { ignoreUndefinedProperties: true, localCache: F.persistentLocalCache({ tabManager: F.persistentMultipleTabManager() }) });
@@ -3301,7 +3315,7 @@
 
   const myInfo = () => ({ name: session.user.name, email: session.user.email, photo: session.user.photo });
   const waitUntil = async (test, ms) => { const end = Date.now() + ms; while (!test() && Date.now() < end) await wait(100); return test(); };
-  const siteUrl = () => location.origin + location.pathname.replace(/index\.html$/, '');
+  const siteUrl = () => (CAP ? window.KHARCHA_SITE || '' : location.origin + location.pathname.replace(/index\.html$/, ''));
   function stopSessionListeners() { session.unsubs.forEach((u) => u()); session.unsubs = []; }
   function closeAllSheets() { [...sheets].reverse().forEach((sh) => closeSheet(sh)); }
   function refreshAccountSheets() { sheets.forEach((sh) => { if (sh.redraw) sh.redraw(); }); }
@@ -3326,12 +3340,29 @@
     closeAllSheets();
     $('#app').hidden = true;
     g.hidden = false;
-    const logo = '<span class="gate-logo" aria-hidden="true">₹</span>';
+    const logo = '<img class="gate-logo" src="icons/icon-192.png" alt="" width="76" height="76">';
     if (kind === 'loading') {
       g.innerHTML = `<div class="gate-card gate-wait" aria-busy="true">${logo}<p>${esc(opts.text || 'Loading…')}</p></div>`;
     } else if (kind === 'error') {
       g.innerHTML = `<div class="gate-card">${logo}<h1>Kharcha</h1><p class="gate-err" role="alert">${esc(opts.text)}</p>
         <div class="gate-actions">${opts.reload ? '<button class="btn btn-filled" type="button" data-gate="reload">Reload</button>' : '<button class="btn btn-filled" type="button" data-gate="retry">Try again</button><button class="btn btn-text" type="button" data-gate="signout">Sign out</button>'}</div></div>`;
+    } else if (CAP) {
+      // Inside the app: email and password. The same email as on the website opens the same book.
+      g.innerHTML = `<div class="gate-card signin">
+        ${logo}
+        <h1>Kharcha</h1>
+        <p class="lede">Sign in to keep your book safe online and in sync with the website.</p>
+        <form class="pw-form" id="pw-form" novalidate>
+          <label class="field"><span>Email</span><input id="pw-email" type="email" inputmode="email" autocomplete="username" autocapitalize="none" spellcheck="false" value="${esc(opts.email || '')}"></label>
+          <label class="field"><span>Password</span><input id="pw-pass" type="password" autocomplete="current-password"></label>
+          ${opts.error ? `<p class="gate-err" role="alert">${esc(opts.error)}</p>` : ''}
+          ${opts.note ? `<p class="gate-note" role="status">${esc(opts.note)}</p>` : ''}
+          <button class="btn btn-filled btn-block" type="submit" data-gate="pw-signin">Sign in</button>
+          <div class="gate-actions"><button class="btn btn-text" type="button" data-gate="pw-reset">Forgot or never set a password?</button><button class="btn btn-text" type="button" data-gate="pw-new">Create an account</button></div>
+        </form>
+        <p class="hint">Use Kharcha on the website with Google? Sign in here with that Gmail address. To get a password for it, tap “Forgot or never set a password?”, or set one on the website under your photo → Password for the Android app.</p>
+        <button class="btn btn-text" type="button" data-gate="local">Use on this phone without signing in</button>
+      </div>`;
     } else {
       g.innerHTML = `<div class="gate-card signin">
         ${logo}
@@ -3356,9 +3387,16 @@
   function authErrorText(e) {
     const code = e && e.code;
     if (code === 'auth/unauthorized-domain') return `This web address (${location.hostname}) isn’t approved for sign-in yet. In Firebase, open Authentication → Settings → Authorized domains and add it.`;
+    if (CAP && code === 'auth/operation-not-allowed') return 'Signing in with a password isn’t switched on yet. In Firebase, open Authentication → Sign-in method and enable Email/Password.';
     if (code === 'auth/operation-not-allowed') return 'Google sign-in isn’t switched on yet. In Firebase, open Authentication → Sign-in method and enable Google.';
     if (code === 'auth/network-request-failed') return 'No internet connection. Check your connection and try again.';
     if (code === 'auth/user-disabled') return 'This account has been disabled.';
+    if (['auth/invalid-credential', 'auth/wrong-password', 'auth/user-not-found', 'auth/invalid-login-credentials'].includes(code)) return 'That email and password don’t match. If you use Google on the website, tap “Forgot or never set a password?” to get one.';
+    if (code === 'auth/invalid-email') return 'That email address doesn’t look right.';
+    if (code === 'auth/missing-password') return 'Enter your password.';
+    if (code === 'auth/weak-password') return 'Use a password of at least 6 characters.';
+    if (code === 'auth/email-already-in-use') return 'This email already has an account, perhaps through Google on the website. Tap “Forgot or never set a password?” to get a password for it, then sign in.';
+    if (code === 'auth/too-many-requests') return 'Too many tries. Wait a few minutes and try again.';
     return 'Sign-in didn’t work. Please try again.';
   }
   async function signInWithGoogle() {
@@ -3377,6 +3415,71 @@
         try { await A.signInWithRedirect(auth, provider); return; } catch (e2) { showGate('signin', { error: authErrorText(e2) }); return; }
       }
       showGate('signin', { error: authErrorText(e) });
+    }
+  }
+  // ---------- Email and password (the Android app) ----------
+  const gateEmail = () => ($('#pw-email') ? $('#pw-email').value.trim() : '');
+  async function passwordGate(kind) {
+    const email = gateEmail(), pass = $('#pw-pass') ? $('#pw-pass').value : '';
+    const { A, auth } = fb;
+    if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) { showGate('signin', { email, error: 'Enter your email address.' }); return; }
+    $$('#gate button').forEach((b) => { b.disabled = true; });
+    try {
+      if (kind === 'reset') {
+        await A.sendPasswordResetEmail(auth, email);
+        showGate('signin', { email, note: `If ${email} has a Kharcha account, an email with a link to set a password is on its way. Check spam too, then come back and sign in.` });
+      } else if (kind === 'new') {
+        if (pass.length < 6) { showGate('signin', { email, error: 'Choose a password of at least 6 characters, then tap “Create an account”.' }); return; }
+        const cred = await A.createUserWithEmailAndPassword(auth, email, pass);
+        // A confirmed email is needed to join shared books.
+        A.sendEmailVerification(cred.user).catch(() => {});
+      } else {
+        await A.signInWithEmailAndPassword(auth, email, pass);
+      }
+    } catch (e) {
+      showGate('signin', { email, error: authErrorText(e) });
+    }
+  }
+  // Add or change the password used to sign in to the Android app.
+  async function setAppPassword() {
+    const { A, auth } = fb;
+    const user = auth.currentUser;
+    if (!user || !user.email) return;
+    const has = user.providerData.some((p) => p.providerId === 'password');
+    let pw = '';
+    const v = await openDialog({
+      title: has ? 'Change your password' : 'Password for the Android app',
+      html: `<p>${has ? 'Choose a new password.' : `In the Kharcha Android app, sign in with <b>${esc(user.email)}</b> and this password to open this same book.`}</p>
+        <label class="field"><span>New password</span><input id="ap-1" type="password" autocomplete="new-password"></label>
+        <label class="field"><span>Type it again</span><input id="ap-2" type="password" autocomplete="new-password"></label>`,
+      actions: [{ label: 'Cancel', value: null }, { label: 'Save', value: 'ok', kind: 'filled' }],
+      onAction(val, root) {
+        if (val !== 'ok') return true;
+        const a = $('#ap-1', root), b = $('#ap-2', root);
+        if (a.value.length < 6) { a.closest('.field').classList.add('invalid'); toast('Use at least 6 characters.'); a.focus(); return false; }
+        if (a.value !== b.value) { b.closest('.field').classList.add('invalid'); toast('The two passwords don’t match.'); b.focus(); return false; }
+        pw = a.value;
+        return true;
+      },
+    });
+    if (v !== 'ok') return;
+    const save = () => (has ? A.updatePassword(user, pw) : A.linkWithCredential(user, A.EmailAuthProvider.credential(user.email, pw)));
+    try {
+      try { await save(); } catch (e) {
+        if (!e || e.code !== 'auth/requires-recent-login') throw e;
+        // Changing a password needs a fresh sign-in; confirm with Google, then try again.
+        if (CAP) { toast('For your safety, sign out, sign in again, then change the password.'); return; }
+        await A.reauthenticateWithPopup(user, new A.GoogleAuthProvider());
+        await save();
+      }
+      toast(has ? 'Password changed.' : `Password saved. In the Android app, sign in with ${user.email} and this password.`);
+      refreshAccountSheets();
+    } catch (e) {
+      const code = e && e.code;
+      toast(code === 'auth/operation-not-allowed' ? 'Passwords aren’t switched on yet. In Firebase, open Authentication → Sign-in method and enable Email/Password.'
+        : code === 'auth/weak-password' ? 'Use a stronger password of at least 6 characters.'
+        : code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request' ? 'Password not changed.'
+        : code === 'auth/network-request-failed' ? 'No internet connection. Try again when you’re online.' : 'Couldn’t save the password. Please try again.');
     }
   }
   async function signOutEverywhere() {
@@ -3474,24 +3577,53 @@
     lastTab = null;
     render();
   }
-  async function offerDeviceImport() {
-    if (session.bookId !== 'personal' || !state.sample || !localWorks()) return;
+  // The book this device kept before signing in: the phone's files in the app, this browser's storage on the website.
+  function deviceStore() {
+    const FS = nativePlugin('Filesystem');
+    if (FS) return phoneStore(FS);
+    return localWorks() ? localStore : null;
+  }
+  const deviceWord = () => (CAP ? 'phone' : 'browser');
+  // Offered once per account after signing in, and any time from Settings. An empty account gets
+  // the device's book; otherwise only entries the account doesn't have are added, and nothing is removed.
+  async function offerDeviceImport({ fromSettings = false } = {}) {
+    if (session.bookId !== 'personal') { if (fromSettings) toast('Open My book first, then try again.'); return; }
     const done = prefs.imported || {};
-    if (done[session.user.uid]) return;
-    let local = {};
-    try { local = await localStore.loadAll(); } catch { return; }
-    if (!hasBook(local)) return;
-    const n = Object.keys(local).filter((k) => k.startsWith('tx-')).reduce((a, k) => a + ((local[k] && local[k].items) || []).length, 0);
-    prefs.imported = { ...done, [session.user.uid]: true };
-    prefsSave();
-    const ok = await confirmDialog('Bring your data into your account?', `This browser has ${plural(n, 'entry', 'entries')} saved from before you signed in. Copy them into My book so they sync to your account?`, 'Copy to my account');
+    if (!fromSettings && done[session.user.uid]) return;
+    const device = deviceStore();
+    let docs = {};
+    try { docs = device ? await device.loadAll() : {}; } catch { docs = {}; }
+    if (!hasBook(docs)) { if (fromSettings) toast(`This ${deviceWord()} has no book saved from before you signed in.`); return; }
+    const local = docsToData(docs);
+    const fresh = state.sample;
+    const have = {};
+    ITEM_COLS.forEach((c) => { have[c] = new Set(fresh ? [] : state[c].map((x) => x.id)); });
+    const extra = {};
+    ITEM_COLS.forEach((c) => { extra[c] = local[c].filter((x) => !have[c].has(x.id)); });
+    const count = sum(ITEM_COLS, (c) => extra[c].length);
+    if (!fromSettings) { prefs.imported = { ...done, [session.user.uid]: true }; prefsSave(); }
+    if (!count) { if (fromSettings) toast(`Everything on this ${deviceWord()} is already in your account.`); return; }
+    const what = [extra.txns.length ? plural(extra.txns.length, 'entry', 'entries') : '', extra.splits.length ? plural(extra.splits.length, 'split') : '', extra.bills.length ? plural(extra.bills.length, 'bill') : '', extra.goals.length ? plural(extra.goals.length, 'goal') : ''].filter(Boolean).join(', ');
+    const ok = await confirmDialog(
+      fresh ? 'Bring your data into your account?' : `Add this ${deviceWord()}’s data to your account?`,
+      fresh ? `This ${deviceWord()} has ${what} saved from before you signed in. Copy them into My book, so they’re kept online?`
+        : `This ${deviceWord()} has ${what} that your account doesn’t have yet. Add them to My book? Nothing in your account is changed or removed.`,
+      fresh ? 'Copy to my account' : 'Add to my account');
     if (!ok || session.bookId !== 'personal') return;
-    applyDocs(local);
-    sampleStash = null;
-    setCurrency(state.settings.currency);
+    if (fresh) {
+      Object.assign(state, local, { sample: false, started: true });
+      sampleStash = null;
+      setCurrency(state.settings.currency);
+    } else {
+      ITEM_COLS.forEach((c) => { state[c] = [...state[c], ...extra[c]]; });
+      local.customCats.forEach((c) => { if (!state.customCats.some((x) => x.id === c.id)) state.customCats.push(c); });
+      local.friends.forEach((f) => { if (!state.friends.some((x) => fkey(x.name) === fkey(f.name))) state.friends.push(f); });
+      if (!state.budgets.total && !Object.keys(state.budgets.cats).length) state.budgets = local.budgets;
+      if (!state.settings.upi && local.settings.upi) state.settings.upi = local.settings.upi;
+    }
     persist();
     render();
-    toast('Copied into My book.');
+    toast(fresh ? 'Copied into My book. It’s now saved online.' : `Added ${what} to My book.`);
   }
 
   const bookRef = (id) => fb.F.doc(fb.db, 'books', id);
@@ -3565,6 +3697,7 @@
         <span class="invite-actions"><button class="btn btn-text" type="button" data-act="decline-book" data-id="${esc(b.id)}">Decline</button><button class="btn btn-filled" type="button" data-act="join-book" data-id="${esc(b.id)}">Join</button></span></div>`;
     }).join('');
   }
+  const hasPassword = () => !!(fb && fb.auth.currentUser && fb.auth.currentUser.providerData.some((p) => p.providerId === 'password'));
   function accountHtml() {
     const u = session.user;
     const row = (id, icon, h, name, sub) => `<button class="li" type="button" data-book="${esc(id)}"><span class="cat-ico" style="--h:${h}">${ic(icon)}</span><span class="li-main"><span class="li-title">${esc(name)}</span><span class="li-sub">${esc(sub)}</span></span>${id === session.bookId ? `<span class="pill ok">${ic('check')}Open</span>` : ''}</button>`;
@@ -3580,6 +3713,7 @@
         ${session.book ? `<button class="btn btn-outline" type="button" data-acc="manage">${ic('manage_accounts')}Manage “${esc(session.book.name)}”</button>` : ''}
       </div>
       <div class="set-group"><h3>App</h3>
+        ${u.email ? `<button class="set-item" type="button" data-acc="password">${ic('lock')}<span class="li-main"><span>${hasPassword() ? 'Change password' : 'Password for the Android app'}</span><small>${CAP ? 'The password you sign in with here' : `Sign in to the Kharcha APK with ${esc(u.email)} and this password`}</small></span>${ic('chevron_right')}</button>` : ''}
         <button class="set-item" type="button" data-acc="settings">${ic('settings')}<span class="li-main"><span>Settings</span><small>Theme, currency, budgets, export and backup</small></span>${ic('chevron_right')}</button>
         <button class="set-item danger" type="button" data-acc="signout">${ic('logout')}<span class="li-main"><span>Sign out</span><small>Your data stays in your account and leaves this browser</small></span></button>
       </div>`;
@@ -3601,6 +3735,7 @@
           else if (b.dataset.acc === 'manage') openManageBook();
           else if (b.dataset.acc === 'settings') openSettings();
           else if (b.dataset.acc === 'signout') signOutEverywhere();
+          else if (b.dataset.acc === 'password') setAppPassword();
         });
       },
     });
@@ -3797,10 +3932,15 @@
       if (!g || g.disabled) return;
       const k = g.dataset.gate;
       if (k === 'google') signInWithGoogle();
+      else if (k === 'pw-reset') passwordGate('reset');
+      else if (k === 'pw-new') passwordGate('new');
       else if (k === 'local') { prefs.localOnly = true; prefsSave(); location.reload(); }
       else if (k === 'retry') openBook(session.bookId);
       else if (k === 'reload') location.reload();
       else if (k === 'signout') signOutEverywhere();
+    });
+    document.addEventListener('submit', (e) => {
+      if (e.target.id === 'pw-form') { e.preventDefault(); passwordGate('signin'); }
     });
     document.addEventListener('click', (e) => {
       const el = e.target.closest('[data-act]');
@@ -3887,7 +4027,7 @@
         showGate('error', { text: 'Couldn’t load sign-in. Check your internet connection and reload the page.', reload: true });
         return;
       }
-      fb.A.getRedirectResult(fb.auth).catch((e) => showGate('signin', { error: authErrorText(e) }));
+      if (!CAP) fb.A.getRedirectResult(fb.auth).catch((e) => showGate('signin', { error: authErrorText(e) }));
       fb.A.onAuthStateChanged(fb.auth, (u) => {
         if (u) {
           if (!session.user || session.user.uid !== u.uid) startSession(u);
