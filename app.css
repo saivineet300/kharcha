@@ -884,6 +884,13 @@ input[type="range"] { width: 100%; accent-color: var(--primary); height: 28px; m
 .tx-split .seg button .ms { display: none; }
 .custom-shares { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 10px; }
 .amount-label { font-size: 13px; line-height: 18px; color: var(--ink-2); }
+.split-step { display: flex; flex-direction: column; gap: 6px; }
+.split-q { font-size: 13px; font-weight: 500; color: var(--ink-2); padding: 0 4px; }
+.auto-tag { display: none; font-style: normal; font-size: 11px; margin-left: 6px; padding: 0 6px; border-radius: 8px; background: var(--secondary-container); color: var(--on-secondary-container); }
+.field.is-auto .auto-tag { display: inline-block; }
+.field.is-auto input { color: var(--ink-2); }
+.card-sub { padding: 0 16px 4px; font-size: 13px; color: var(--ink-2); }
+.card-sub b { color: var(--income); font-weight: 700; }
 .amount-label:empty { display: none; }
 .amt.lent { color: var(--ink-2); }
 .tx-split .hint b, .friend-hero .hint b { color: var(--ink); font-weight: 500; }

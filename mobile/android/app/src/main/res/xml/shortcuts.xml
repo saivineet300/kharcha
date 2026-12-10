@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Long-press the app icon: add an expense, or see friends who owe you. -->
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="add"
+        android:enabled="true"
+        android:icon="@drawable/ic_shortcut_add"
+        android:shortcutShortLabel="@string/shortcut_add_short"
+        android:shortcutLongLabel="@string/shortcut_add_long">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetPackage="io.github.saivineet300.kharcha"
+            android:targetClass="io.github.saivineet300.kharcha.MainActivity"
+            android:data="kharcha://add" />
+    </shortcut>
+    <shortcut
+        android:shortcutId="friends"
+        android:enabled="true"
+        android:icon="@drawable/ic_shortcut_friends"
+        android:shortcutShortLabel="@string/shortcut_friends_short"
+        android:shortcutLongLabel="@string/shortcut_friends_long">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetPackage="io.github.saivineet300.kharcha"
+            android:targetClass="io.github.saivineet300.kharcha.MainActivity"
+            android:data="kharcha://friends" />
+    </shortcut>
+</shortcuts>

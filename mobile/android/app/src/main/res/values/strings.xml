@@ -4,4 +4,8 @@
     <string name="title_activity_main">Kharcha</string>
     <string name="package_name">io.github.saivineet300.kharcha</string>
     <string name="custom_url_scheme">io.github.saivineet300.kharcha</string>
+    <string name="shortcut_add_short">Add expense</string>
+    <string name="shortcut_add_long">Add an expense</string>
+    <string name="shortcut_friends_short">Friends</string>
+    <string name="shortcut_friends_long">Friends who owe me</string>
 </resources>

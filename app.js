@@ -922,7 +922,7 @@
     const fab = $('#fab');
     let f = null;
     if (ui.tab === 'plan') {
-      f = { budgets: { label: 'Edit budgets', icon: 'edit', act: 'edit-budgets' }, goals: { label: 'New goal', icon: 'add', act: 'add-goal' }, bills: { label: 'Add bill', icon: 'add', act: 'add-bill' }, split: { label: 'Split a bill', icon: 'add', act: 'add-split' } }[ui.plan];
+      f = { budgets: { label: 'Edit budgets', icon: 'edit', act: 'edit-budgets' }, goals: { label: 'New goal', icon: 'add', act: 'add-goal' }, bills: { label: 'Add bill', icon: 'add', act: 'add-bill' }, split: { label: 'Shared expense', icon: 'add', act: 'add-split' } }[ui.plan];
     }
     fab.hidden = !f || !state.loaded;
     if (f) { fab.innerHTML = `${ic(f.icon)}<span>${f.label}</span>`; fab.dataset.act = f.act; }
@@ -1008,10 +1008,6 @@
       const st = billStatus(b);
       if (st.n < 0) alerts.push({ w: 4, cls: 'err', icon: 'event_busy', html: `<b>${esc(b.name)}</b> bill of ${esc(money(b.amount))} is overdue`, act: 'data-act="goto" data-tab="plan" data-plan="bills"' });
     });
-    const sb = splitBalances();
-    const owers = sb.list.filter((p) => p.net > 0);
-    if (owers.length === 1) alerts.push({ w: 1, cls: 'info', icon: 'group', html: `${esc(owers[0].name)} owes you <b>${esc(money(owers[0].net))}</b>`, act: `data-act="open-friend" data-key="${esc(owers[0].key)}"` });
-    else if (owers.length) alerts.push({ w: 1, cls: 'info', icon: 'group', html: `${owers.length} friends owe you <b>${esc(money(sb.owed))}</b>`, act: 'data-act="goto" data-tab="plan" data-plan="split"' });
     alerts.sort((a, b) => b.w - a.w);
     const alertsHtml = alerts.slice(0, 3).map((a) => `<button class="alert ${a.cls}" type="button" ${a.act}>${ic(a.icon)}<p>${a.html}</p>${ic('chevron_right')}</button>`).join('');
 
@@ -1065,13 +1061,20 @@
       </section>`;
     const quickHtml = `<section aria-label="Quick add"><div class="section-title">Quick add</div><div class="hscroll">${quick}</div></section>`;
     const alertsBox = alertsHtml ? `<section class="list" style="gap:8px" aria-label="Alerts">${alertsHtml}</section>` : '';
+    // Friends who owe you (then those you owe), each with a WhatsApp reminder one tap away.
+    const sb = splitBalances();
+    const friendsHtml = sb.list.length ? `<section class="card flush" aria-label="Friends">
+        <div class="card-head"><h2>Friends</h2><button class="btn btn-text" type="button" data-act="goto" data-tab="plan" data-plan="split">See all</button></div>
+        <p class="card-sub">${[sb.owed ? `<b>${esc(money(sb.owed))}</b> owed to you` : '', sb.owe ? `you owe ${esc(money(sb.owe))}` : ''].filter(Boolean).join(' · ')}</p>
+        <div class="list">${sb.list.slice(0, 4).map(friendRow).join('')}</div>
+      </section>` : '';
     const invites = session.mode === 'firebase' ? invitesHtml() : '';
     return `
       ${topbarHtml('Home')}
       <section class="greeting"><h2>${hello}${name}</h2><p>${WEEKDAY[now.getDay()]}, ${now.getDate()} ${MONTHS[now.getMonth()]}</p></section>
       <div class="layout layout--home">
         <div class="main-col">${slot(heroHtml, 2)}${slot(quickHtml, 3)}${slot(recentHtml, 7)}</div>
-        <div class="side-col">${slot(invites ? `<div class="list" style="gap:8px">${invites}</div>` : '', 1)}${slot(alertsBox, 4)}${slot(billsHtml, 5)}${slot(topHtml, 6)}${slot(goalsHtml, 8)}</div>
+        <div class="side-col">${slot(invites ? `<div class="list" style="gap:8px">${invites}</div>` : '', 1)}${slot(alertsBox, 4)}${slot(friendsHtml, 4)}${slot(billsHtml, 5)}${slot(topHtml, 6)}${slot(goalsHtml, 8)}</div>
       </div>`;
   }
   function billRow(b) {
@@ -1844,7 +1847,7 @@
         return {
           hero: { label: `Each of ${v.p} pays`, value: money(shown) },
           rows,
-          action: { label: 'Track this as a split', icon: 'group_add', run: () => openSplitSheet({ preset: { total: round2(total) } }) },
+          action: { label: 'Track this as a split', icon: 'group_add', run: () => openTxSheet({ amount: round2(total) }) },
         };
       },
     },
@@ -2106,31 +2109,34 @@
     const payer = s.paidBy === 'me' ? 0 : s.people.findIndex((p) => p.name === s.paidBy) + 1;
     return same(all) ? 'equal' : all[payer] < 0.005 && same(all.filter((_, i) => i !== payer)) ? 'others' : 'custom';
   }
-  // Add or edit an expense or income. opts.tx edits an entry; opts.split edits a bill you paid
-  // for friends that has no expense of yours (you paid only for them).
+  // Add or edit an expense or income. opts.tx edits an entry, opts.split a shared bill with no
+  // expense of yours attached; opts.friends and opts.paidBy start a new shared bill.
   function openTxSheet(opts = {}) {
     const tx = opts.tx || null;
     const linked = opts.split || (tx && tx.splitId ? state.splits.find((x) => x.id === tx.splitId) : null) || null;
-    // A bill you paid is split right here; one a friend paid is edited on its split page.
-    const own = linked && linked.paidBy === 'me' ? linked : null;
-    const theirs = linked && linked.paidBy !== 'me' ? linked : null;
-    const ownTxn = tx || (own && own.txnId ? state.txns.find((t) => t.id === own.txnId) : null) || null;
-    const editing = !!(tx || own);
+    // Your expense for this, if there is one: your share of a shared bill, or the whole amount.
+    const entry = tx || (linked && linked.txnId ? state.txns.find((t) => t.id === linked.txnId) : null) || null;
+    const editing = !!(tx || linked);
     const d = {
-      type: tx ? tx.type : own ? 'expense' : opts.type || (opts.cat && INCOME_CATS.some((c) => c.id === opts.cat) ? 'income' : 'expense'),
-      expr: own ? plainNum(own.total) : tx ? plainNum(tx.amount) : opts.amount ? plainNum(round2(opts.amount)) : '',
-      cat: ownTxn ? ownTxn.cat : own ? own.cat || '' : opts.cat || '',
-      mode: ownTxn ? ownTxn.mode : own ? own.mode || lastMode : opts.mode || lastMode,
-      date: own ? own.date : tx ? tx.date : opts.date || todayStr(),
-      note: tx ? tx.note : own ? own.title : opts.note || '',
-      // Friends you paid for along with yourself, how the bill divides, and typed amounts for 'custom'.
-      friends: own ? own.people.map((p) => p.name) : (opts.friends || []).slice(),
-      how: own ? splitHow(own) : 'equal',
+      type: linked ? 'expense' : tx ? tx.type : opts.type || (opts.cat && INCOME_CATS.some((c) => c.id === opts.cat) ? 'income' : 'expense'),
+      expr: linked ? plainNum(linked.total) : tx ? plainNum(tx.amount) : opts.amount ? plainNum(round2(opts.amount)) : '',
+      cat: entry ? entry.cat : linked ? linked.cat || '' : opts.cat || '',
+      mode: entry ? entry.mode : linked ? linked.mode || lastMode : opts.mode || lastMode,
+      date: linked ? linked.date : tx ? tx.date : opts.date || todayStr(),
+      note: tx ? tx.note : linked ? linked.title : opts.note || '',
+      // Everyone on the bill besides you, who paid it ('me' or one of them), and how it divides.
+      friends: linked ? linked.people.map((p) => p.name) : (opts.friends || []).slice(),
+      paidBy: linked ? linked.paidBy : opts.paidBy || 'me',
+      how: linked ? splitHow(linked) : 'equal',
+      // Custom amounts, and which of them were typed (oldest first); the rest fill in by themselves.
       custom: {},
+      typed: [],
     };
-    if (own && d.how === 'custom') {
-      d.custom.me = plainNum(own.myShare);
-      own.people.forEach((p) => { d.custom[fkey(p.name)] = plainNum(p.share); });
+    if (d.paidBy !== 'me' && !d.friends.includes(d.paidBy)) d.friends.push(d.paidBy);
+    if (linked && d.how === 'custom') {
+      d.custom.me = plainNum(linked.myShare);
+      linked.people.forEach((p) => { d.custom[fkey(p.name)] = plainNum(p.share); });
+      d.typed = linked.people.map((p) => fkey(p.name));
     }
     if (!d.cat || !allCats(d.type).some((c) => c.id === d.cat)) d.cat = allCats(d.type)[0].id;
     const keys = ['7', '8', '9', '÷', '4', '5', '6', '×', '1', '2', '3', '−', '.', '0', 'del', '+'];
@@ -2140,7 +2146,7 @@
       cls: 'tx-sheet',
       action: editing ? `<button class="icon-btn" type="button" id="tx-delete" aria-label="Delete entry">${ic('delete')}</button>` : '',
       html: `
-        ${own ? '' : `<div class="seg" role="group" aria-label="Entry type">
+        ${linked ? '' : `<div class="seg" role="group" aria-label="Entry type">
           <button type="button" data-type="expense">${ic('check')}Expense</button>
           <button type="button" data-type="income">${ic('check')}Income</button>
         </div>`}
@@ -2151,67 +2157,102 @@
           <label class="field"><span>Date</span><input type="date" id="tx-date" value="${d.date}" max="${addDays(todayStr(), 366)}"></label>
           <label class="field"><span id="mode-label">Paid with</span><select id="tx-mode">${MODES.map((m) => `<option value="${m.id}" ${m.id === d.mode ? 'selected' : ''}>${esc(m.name)}</option>`).join('')}</select>${ic('arrow_drop_down', 'select-ico')}</label>
         </div>
-        <label class="field"><span>Note</span><input id="tx-note" maxlength="80" autocomplete="off" placeholder="e.g. Lunch with team" value="${esc(d.note)}"></label>
-        ${theirs ? `<div class="storage-note">${ic('group')}<span>Your share of “${esc(theirs.title)}”, which ${esc(theirs.paidBy)} paid (${esc(money(theirs.total))}). Changing this entry doesn’t change what you owe.</span><button class="btn btn-text" type="button" id="tx-edit-split">Edit split</button></div>` : ''}`,
+        <label class="field"><span>Note</span><input id="tx-note" maxlength="80" autocomplete="off" placeholder="e.g. Lunch with team" value="${esc(d.note)}"></label>`,
       foot: `<div class="keypad" id="keypad">${keyHtml}<button class="key save" type="button" id="tx-save">${ic('check')}Save</button></div>`,
       onMount(el, sh) {
         const disp = $('#amt-disp', el), evalEl = $('#amt-eval', el);
-        const sharing = () => d.type === 'expense' && !theirs && d.friends.length > 0;
+        const sharing = () => d.type === 'expense' && d.friends.length > 0;
+        const payer = () => (d.paidBy !== 'me' && d.friends.includes(d.paidBy) ? d.paidBy : 'me');
         const total = () => { const r = safeEval(d.expr); return r.ok ? round2(r.value) : 0; };
+        const customKeys = () => ['me', ...d.friends.map((n) => fkey(n))];
         // Shares for you (index 0) and each friend, in the order picked.
         const sharesFor = (amount) => (d.how === 'custom'
-          ? [d.custom.me, ...d.friends.map((n) => d.custom[fkey(n)])].map((v) => round2(Math.max(0, num(v))))
-          : divideBill(amount, d.friends, 'me', d.how));
+          ? customKeys().map((k) => round2(Math.max(0, num(d.custom[k]))))
+          : divideBill(amount, d.friends, payer(), d.how));
+        // Custom amounts: the ones typed stay, and the others share what's left of the bill equally.
+        // Once every amount has been typed, the one typed longest ago is the one that adjusts.
+        const autoFill = (typedKey) => {
+          const all = customKeys();
+          d.typed = d.typed.filter((k) => all.includes(k) && k !== typedKey);
+          if (typedKey) d.typed.push(typedKey);
+          let auto = all.filter((k) => !d.typed.includes(k));
+          if (!auto.length && all.length > 1) auto = [d.typed.shift()];
+          const fixed = sum(all.filter((k) => !auto.includes(k)), (k) => Math.max(0, num(d.custom[k])));
+          const left = Math.max(0, round2(total() - fixed));
+          const each = auto.length ? Math.floor((left / auto.length) * 100) / 100 : 0;
+          auto.forEach((k, i) => { d.custom[k] = plainNum(i === 0 ? round2(left - each * (auto.length - 1)) : each); });
+          $$('[data-cshare]', el).forEach((inp) => {
+            const isAuto = auto.includes(inp.dataset.cshare);
+            if (isAuto) inp.value = d.custom[inp.dataset.cshare];
+            inp.closest('.field').classList.toggle('is-auto', isAuto);
+          });
+        };
+        const drawLabels = () => {
+          const p = payer();
+          $('#amt-label', el).textContent = !sharing() ? '' : p === 'me' ? 'Total you paid' : `Total bill ${p} paid`;
+          $('#mode-label', el).textContent = d.type === 'income' ? 'Received in' : sharing() && p !== 'me' ? 'You’ll pay back with' : 'Paid with';
+        };
         const drawType = () => {
           $$('[data-type]', el).forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.type === d.type)));
-          $('#mode-label', el).textContent = d.type === 'income' ? 'Received in' : 'Paid with';
           $('#cat-grid', el).innerHTML = allCats(d.type).map((c) => `<button class="cat-opt" type="button" data-cat="${esc(c.id)}" aria-pressed="${c.id === d.cat}">${catIco(c)}<span>${esc(c.short || c.name)}</span></button>`).join('');
           const sel = $(`.cat-opt[aria-pressed="true"]`, el);
           if (sel) sel.scrollIntoView({ block: 'nearest', inline: 'center' });
           $('h2', el).textContent = editing ? 'Edit entry' : d.type === 'income' ? 'Add income' : 'Add expense';
           drawSplit();
         };
-        // "Split with friends": pick who you paid for; your part is logged, theirs goes on their tab.
+        // "Split with friends": pick who was in it and who paid; your part is your spending, and the
+        // rest goes on the right person's tab.
         const drawSplit = () => {
           const box = $('#tx-split', el);
-          box.hidden = !!theirs || d.type !== 'expense';
-          $('#amt-label', el).textContent = sharing() ? 'Total you paid' : '';
+          box.hidden = d.type !== 'expense';
+          drawLabels();
           if (box.hidden) { box.innerHTML = ''; return; }
           const picked = (n) => d.friends.some((x) => fkey(x) === fkey(n));
           const known = [...friendLedger().values()].sort((a, b) => b.last.localeCompare(a.last) || a.name.localeCompare(b.name)).map((f) => f.name);
           const names = [...d.friends, ...known.filter((n) => !picked(n)).slice(0, 10)];
-          const n = d.friends.length;
-          const shareField = (k, label) => `<label class="field"><span>${esc(label)}</span><span class="affix"><b>${esc(cur.symbol)}</b><input data-cshare="${esc(k)}" inputmode="decimal" autocomplete="off" value="${esc(d.custom[k] ?? '')}"></span></label>`;
+          const n = d.friends.length, p = payer();
+          const shareField = (k, label) => `<label class="field"><span>${esc(label)}<em class="auto-tag">auto</em></span><span class="affix"><b>${esc(cur.symbol)}</b><input data-cshare="${esc(k)}" inputmode="decimal" autocomplete="off" value="${esc(d.custom[k] ?? '')}"></span></label>`;
+          const payerChip = (v, label) => `<button class="chip" type="button" data-payer="${esc(v)}" aria-pressed="${p === v}">${p === v ? ic('check') : ''}${esc(label)}</button>`;
           box.innerHTML = `<div class="section-title" style="padding:0 0 6px">Split with friends <span class="faint">· optional</span></div>
             <div class="chip-row">${names.map((nm) => `<button class="chip" type="button" data-friend="${esc(nm)}" aria-pressed="${picked(nm)}">${picked(nm) ? ic('check') : ''}${esc(nm)}</button>`).join('')}
               <button class="chip" type="button" id="tx-addfriend">${ic('person_add')}${names.length ? 'Someone else' : 'Add a friend'}</button></div>
-            ${n ? `<div class="seg" role="group" aria-label="How to split">
+            ${n ? `<div class="split-step"><span class="split-q">Who paid?</span><div class="chip-row">${payerChip('me', 'You')}${d.friends.map((nm) => payerChip(nm, nm)).join('')}</div></div>
+              <div class="seg" role="group" aria-label="How to split">
                 <button type="button" data-how="equal" aria-pressed="${d.how === 'equal'}">${ic('check')}Split equally</button>
-                <button type="button" data-how="others" aria-pressed="${d.how === 'others'}">${ic('check')}Paid for ${n === 1 ? 'them' : 'all'}</button>
+                <button type="button" data-how="others" aria-pressed="${d.how === 'others'}">${ic('check')}${p === 'me' ? 'Only for them' : n === 1 ? 'Only for me' : `Not for ${esc(p)}`}</button>
                 <button type="button" data-how="custom" aria-pressed="${d.how === 'custom'}">${ic('check')}Custom</button></div>
-              ${d.how === 'custom' ? `<div class="custom-shares">${shareField('me', 'You')}${d.friends.map((nm) => shareField(fkey(nm), nm)).join('')}</div>` : ''}
-              <p class="hint" id="tx-split-sum" aria-live="polite"></p>` : ''}
-            ${own && !n ? `<p class="hint">Saving removes the split, and the full amount becomes your spending.</p>` : ''}`;
+              ${d.how === 'custom' ? `<div class="custom-shares">${shareField('me', 'You')}${d.friends.map((nm) => shareField(fkey(nm), nm)).join('')}</div>
+                <p class="hint">Type anyone’s share; the others fill in by themselves.</p>` : ''}
+              <p class="hint split-sum" id="tx-split-sum" aria-live="polite"></p>` : ''}
+            ${linked && !n ? `<p class="hint">Saving removes the split, and the full amount becomes your spending.</p>` : ''}`;
+          if (n && d.how === 'custom') autoFill(null);
           drawSplitSum();
         };
         const drawSplitSum = () => {
           const out = $('#tx-split-sum', el);
           if (!out) return;
-          const amount = total();
-          const who = namesList(d.friends), owes = d.friends.length === 1 ? 'owes' : 'owe';
+          const amount = total(), p = payer();
+          const others = d.friends.filter((x) => x !== p);
           if (!(amount > 0)) {
-            out.textContent = d.how === 'others' ? `Enter the amount you paid. ${who} ${owes} you all of it.` : `Enter the full amount you paid for everyone.`;
+            out.textContent = p !== 'me' ? `Enter the whole bill ${p} paid.` : d.how === 'others' ? `Enter the amount you paid. ${namesList(d.friends)} ${d.friends.length === 1 ? 'owes' : 'owe'} you all of it.` : 'Enter the whole bill you paid for everyone.';
             return;
           }
           const shares = sharesFor(amount);
-          const theirsAmt = round2(sum(shares.slice(1)));
           if (d.how === 'custom') {
-            const left = round2(amount - shares[0] - theirsAmt);
+            const left = round2(amount - sum(shares));
             if (Math.abs(left) >= 0.01) {
               out.innerHTML = left > 0 ? `<b>${esc(money(left))}</b> of ${esc(money(amount))} still to assign` : `Shares are <b>${esc(money(-left))}</b> more than ${esc(money(amount))}`;
               return;
             }
           }
+          if (p !== 'me') {
+            out.innerHTML = shares[0] > 0
+              ? `<b>${esc(money(shares[0]))}</b> is your spending · you owe ${esc(p)} <b>${esc(money(shares[0]))}</b>`
+              : `You don’t owe ${esc(p)} anything for this${others.length ? `; ${esc(namesList(others))} ${others.length === 1 ? 'owes' : 'owe'} them` : ''}`;
+            return;
+          }
+          const who = namesList(d.friends), owes = d.friends.length === 1 ? 'owes' : 'owe';
+          const theirsAmt = round2(sum(shares.slice(1)));
           const each = d.how !== 'custom' && d.friends.length > 1 ? ` (${esc(money(shares[d.friends.length]))} each)` : '';
           out.innerHTML = shares[0] > 0
             ? `<b>${esc(money(shares[0]))}</b> is your spending · ${esc(who)} ${owes} you <b>${esc(money(theirsAmt))}</b>${each}`
@@ -2223,6 +2264,7 @@
           const hasOp = /[+×÷]|.−/.test(d.expr);
           const r = safeEval(d.expr);
           evalEl.textContent = hasOp && r.ok ? `= ${money(r.value)}` : '';
+          if (sharing() && d.how === 'custom') autoFill(null);
           drawSplitSum();
         };
         const press = (k) => {
@@ -2247,7 +2289,7 @@
         drawAmt();
         el.addEventListener('input', (e) => {
           const k = e.target.dataset.cshare;
-          if (k !== undefined) { d.custom[k] = e.target.value; drawSplitSum(); }
+          if (k !== undefined) { d.custom[k] = e.target.value; autoFill(k); drawSplitSum(); }
         });
         el.addEventListener('click', (e) => {
           const b = e.target.closest('button');
@@ -2258,13 +2300,16 @@
           else if (b.dataset.friend) {
             const nm = b.dataset.friend;
             d.friends = d.friends.some((x) => fkey(x) === fkey(nm)) ? d.friends.filter((x) => fkey(x) !== fkey(nm)) : [...d.friends, nm];
+            if (d.paidBy !== 'me' && !d.friends.includes(d.paidBy)) d.paidBy = 'me';
             drawSplit();
-          } else if (b.dataset.how) {
-            // Custom starts from the equal split, so only the amounts that differ need typing.
-            if (b.dataset.how === 'custom' && d.how !== 'custom' && total() > 0) {
-              const start = divideBill(total(), d.friends, 'me', d.how);
+          } else if (b.dataset.payer) { d.paidBy = b.dataset.payer; drawSplit(); }
+          else if (b.dataset.how) {
+            // Custom starts from the current split, so only the amounts that differ need typing.
+            if (b.dataset.how === 'custom' && d.how !== 'custom') {
+              const start = divideBill(total(), d.friends, payer(), d.how);
               d.custom = { me: plainNum(start[0]) };
               d.friends.forEach((nm, i) => { d.custom[fkey(nm)] = plainNum(start[i + 1]); });
+              d.typed = [];
             }
             d.how = b.dataset.how;
             drawSplit();
@@ -2273,8 +2318,7 @@
               if (nm && !d.friends.some((x) => fkey(x) === fkey(nm))) d.friends.push(nm);
               drawSplit();
             });
-          } else if (b.id === 'tx-edit-split') { sh.close(); openSplitSheet({ split: theirs }); }
-          else if (b.id === 'tx-save') save();
+          } else if (b.id === 'tx-save') save();
           else if (b.id === 'tx-delete') del();
         });
         sh.onKey = (e) => {
@@ -2291,64 +2335,79 @@
           if (!(amount > 0)) { flash(d.expr ? 'Amount must be more than zero' : 'Enter an amount using the keypad'); return; }
           const date = $('#tx-date', el).value || todayStr();
           const rec = {
-            ...(ownTxn || {}),
-            id: ownTxn ? ownTxn.id : uid(), type: d.type, amount, cat: d.cat, mode: $('#tx-mode', el).value,
-            date: isDateStr(date) ? date : todayStr(), note: $('#tx-note', el).value.trim().slice(0, 80), ts: ownTxn ? ownTxn.ts : Date.now(),
-            ...(session.user ? { by: (ownTxn && ownTxn.by) || session.user.uid } : {}),
+            ...(entry || {}),
+            id: entry ? entry.id : uid(), type: d.type, amount, cat: d.cat, mode: $('#tx-mode', el).value,
+            date: isDateStr(date) ? date : todayStr(), note: $('#tx-note', el).value.trim().slice(0, 80), ts: entry ? entry.ts : Date.now(),
+            ...(session.user ? { by: (entry && entry.by) || session.user.uid } : {}),
           };
           delete rec.splitId;
           lastMode = rec.mode;
           if (sharing()) { saveShared(rec); return; }
-          if (own) { unsplit(rec); return; }
-          if (theirs) rec.splitId = theirs.id;
+          if (linked) { unsplit(rec); return; }
           const fresh = commit(() => upsert(state.txns, rec));
           sh.close();
           toast((tx ? 'Changes saved.' : `Added ${money(amount)} · ${getCat(rec.cat).name}.`) + budgetNote(rec) + freshNote(fresh));
         }
-        // You paid the whole bill: your share becomes the expense, the rest goes on your friends' tabs.
-        // Editing keeps what each friend has already paid back.
+        // Your share becomes your spending. When you paid, the others' shares go on their tabs; when a
+        // friend paid, you owe them your share. Editing keeps whatever was already paid back.
         function saveShared(rec) {
           const names = d.friends.map((x) => x.trim().slice(0, 30));
           const shares = sharesFor(rec.amount);
           if (Math.abs(sum(shares) - rec.amount) > 0.01) { flash(`Shares need to add up to ${money(rec.amount)}`); return; }
-          const before = own ? own.people : [];
+          const paidBy = payer();
+          const same = linked && linked.paidBy === paidBy;
+          const backOf = (share, settled, paid, was) => (same ? Math.min(share, settled ? was : paid || 0) : 0);
           const people = names.map((name, i) => {
             const share = shares[i + 1];
-            const old = before.find((p) => fkey(p.name) === fkey(name));
-            const back = old ? Math.min(share, old.settled ? old.share : old.paid || 0) : 0;
+            // What the payer spent on themselves isn't owed to anyone.
+            if (name === paidBy) return { name, share, settled: true };
+            const old = same ? linked.people.find((x) => fkey(x.name) === fkey(name)) : null;
+            const back = old ? backOf(share, old.settled, old.paid, old.share) : 0;
             const settled = share > 0 && back >= share - 0.005;
             return { name, share, settled, ...(back > 0 && !settled ? { paid: round2(back) } : {}) };
           });
-          const keepTitle = own && rec.note === (tx ? tx.note : own.title);
+          const keepTitle = linked && rec.note === (tx ? tx.note : linked.title);
           const split = {
-            ...(own ? clone(own) : {}),
-            id: own ? own.id : uid(), title: keepTitle ? own.title : (rec.note || getCat(rec.cat).name).slice(0, 50), date: rec.date, total: rec.amount,
-            paidBy: 'me', myShare: shares[0], iSettled: false, people, cat: rec.cat, mode: rec.mode, ts: (own && own.ts) || rec.ts,
+            ...(linked ? clone(linked) : {}),
+            id: linked ? linked.id : uid(), title: keepTitle ? linked.title : (rec.note || getCat(rec.cat).name).slice(0, 50), date: rec.date, total: rec.amount,
+            paidBy, myShare: shares[0], iSettled: false, people, cat: rec.cat, mode: rec.mode, ts: (linked && linked.ts) || rec.ts,
           };
           delete split.myPaid;
+          if (paidBy !== 'me' && linked) {
+            const back = backOf(shares[0], linked.iSettled, linked.myPaid, linked.myShare);
+            if (shares[0] > 0 && back >= shares[0] - 0.005) split.iSettled = true;
+            else if (back > 0) split.myPaid = round2(back);
+          }
           const txn = shares[0] > 0 ? { ...rec, amount: shares[0], splitId: split.id } : null;
           if (txn) split.txnId = txn.id; else delete split.txnId;
           const fresh = commit(() => {
             upsert(state.splits, split);
             if (txn) upsert(state.txns, txn);
-            else if (ownTxn) state.txns = state.txns.filter((t) => t.id !== ownTxn.id);
+            else if (entry) state.txns = state.txns.filter((t) => t.id !== entry.id);
           });
           sh.close();
-          const left = round2(sum(people, shareLeft)), back = round2(rec.amount - shares[0] - left);
-          const who = namesList(names), owes = names.length === 1 ? 'owes' : 'owe';
-          const owe = !(left > 0) ? `${who} already paid you back for this.`
-            : back > 0 ? `${who} ${owes} you ${money(left)} more for this (${money(back)} already paid back).`
-            : `${who} ${owes} you ${money(left)}${editing ? ' for this' : ''}.`;
-          const lead = editing ? 'Saved. ' : '';
-          toast(lead + (txn ? `${editing ? `${money(txn.amount)} is your spending` : `Added ${money(txn.amount)} · ${getCat(txn.cat).name}`}. ${owe}` : `${owe} Nothing added to your spending.`) + (txn ? budgetNote(txn) : '') + freshNote(fresh));
+          let owe;
+          if (paidBy === 'me') {
+            const left = round2(sum(people, shareLeft)), back = round2(rec.amount - shares[0] - left);
+            const who = namesList(names), owes = names.length === 1 ? 'owes' : 'owe';
+            owe = !(left > 0) ? `${who} already paid you back for this.`
+              : back > 0 ? `${who} ${owes} you ${money(left)} more for this (${money(back)} already paid back).`
+              : `${who} ${owes} you ${money(left)}${editing ? ' for this' : ''}.`;
+          } else {
+            owe = !(shares[0] > 0) ? `You don’t owe ${paidBy} anything for this.`
+              : myLeft(split) > 0 ? `You owe ${paidBy} ${money(myLeft(split))}${editing ? ' for this' : ''}.` : `You already paid ${paidBy} back for this.`;
+          }
+          const lead = txn ? (editing ? `Saved. ${money(txn.amount)} is your spending. ` : `Added ${money(txn.amount)} · ${getCat(txn.cat).name}. `) : editing ? 'Saved. ' : '';
+          const tail = !txn && paidBy === 'me' ? ' Nothing added to your spending.' : '';
+          toast(lead + owe + tail + (txn ? budgetNote(txn) : '') + freshNote(fresh));
         }
-        // Everyone was taken off a bill you'd split: it goes back to being all your spending.
+        // Everyone was taken off a shared bill: it goes back to being all your spending.
         async function unsplit(rec) {
-          const repaid = own.people.some((p) => p.settled || p.paid);
-          const ok = await confirmDialog('Remove the split?', `${namesList(own.people.map((p) => p.name))} won’t owe you anything for “${own.title}”, and all ${money(rec.amount)} becomes your spending.${repaid ? ' What they’ve paid back for it is cleared too.' : ''}`, 'Remove split');
+          const repaid = linked.paidBy === 'me' ? linked.people.some((p) => p.settled || p.paid) : linked.iSettled || linked.myPaid;
+          const ok = await confirmDialog('Remove the split?', `“${linked.title}” will no longer be shared with ${namesList(linked.people.map((p) => p.name))}, and all ${money(rec.amount)} becomes your spending.${repaid ? ' Repayments recorded for it are cleared too.' : ''}`, 'Remove split');
           if (!ok) return;
-          const before = { split: clone(own), txn: ownTxn ? { ...ownTxn } : null };
-          commit(() => { state.splits = state.splits.filter((x) => x.id !== own.id); upsert(state.txns, rec); });
+          const before = { split: clone(linked), txn: entry ? { ...entry } : null };
+          commit(() => { state.splits = state.splits.filter((x) => x.id !== linked.id); upsert(state.txns, rec); });
           sh.close();
           toast(`Split removed. ${money(rec.amount)} is your spending.`, { label: 'Undo', run: () => commit(() => {
             upsert(state.splits, before.split);
@@ -2356,13 +2415,14 @@
           }) });
         }
         async function del() {
-          if (own) {
-            const names = own.people.map((p) => p.name);
-            if (!(await confirmDialog('Delete this expense?', `It also removes what ${namesList(names)} ${names.length === 1 ? 'owes' : 'owe'} you for “${own.title}”.`, 'Delete', true))) return;
-            const before = { split: clone(own), txn: ownTxn ? { ...ownTxn } : null };
+          if (linked) {
+            const names = linked.people.map((p) => p.name);
+            const what = linked.paidBy === 'me' ? `what ${namesList(names)} ${names.length === 1 ? 'owes' : 'owe'} you` : `what you owe ${linked.paidBy}`;
+            if (!(await confirmDialog('Delete this expense?', `It also removes ${what} for “${linked.title}”.`, 'Delete', true))) return;
+            const before = { split: clone(linked), txn: entry ? { ...entry } : null };
             commit(() => {
-              state.splits = state.splits.filter((x) => x.id !== own.id);
-              if (ownTxn) state.txns = state.txns.filter((t) => t.id !== ownTxn.id);
+              state.splits = state.splits.filter((x) => x.id !== linked.id);
+              if (entry) state.txns = state.txns.filter((t) => t.id !== entry.id);
             }, { keepSample: true });
             sh.close();
             toast('Deleted.', { label: 'Undo', run: () => commit(() => { upsert(state.splits, before.split); if (before.txn) upsert(state.txns, before.txn); }, { keepSample: true }) });
@@ -2375,6 +2435,11 @@
         }
       },
     });
+  }
+  // A shared bill opens in the expense sheet, with your expense for it when there is one.
+  function openSplit(s) {
+    const t = s.txnId ? state.txns.find((x) => x.id === s.txnId) : null;
+    openTxSheet(t ? { tx: t } : { split: s });
   }
 
   // After logging an expense: a short note when its category is near or over budget.
@@ -2549,176 +2614,6 @@
   // ============================================================
   // Splits
   // ============================================================
-  function openSplitSheet({ split, preset } = {}) {
-    const s = split ? JSON.parse(JSON.stringify(split)) : { id: uid(), title: '', date: todayStr(), total: '', paidBy: 'me', myShare: 0, iSettled: false, people: [{ name: '', share: 0, settled: false }], ...JSON.parse(JSON.stringify(preset || {})) };
-    // how: 'equal' (everyone the same), 'others' (the payer isn't part of it), 'custom' (typed shares).
-    const m = { how: 'equal', addExpense: !split, cat: 'food' };
-    if (split) m.how = splitHow(s);
-    const sheet = openSheet({
-      title: split ? 'Edit split' : 'Split an expense',
-      action: split ? `<button class="icon-btn" type="button" id="sp-del" aria-label="Delete split">${ic('delete')}</button>` : '',
-      html: `<div class="form" id="sp-form"></div>`,
-      foot: `<button class="btn btn-filled btn-block" type="button" id="sp-save">${split ? 'Save changes' : 'Save split'}</button>`,
-      onMount(el) {
-        const form = $('#sp-form', el);
-        const readForm = () => {
-          s.title = ($('#sp-title', el) || {}).value ?? s.title;
-          s.total = ($('#sp-total', el) || {}).value ?? s.total;
-          s.date = ($('#sp-date', el) || {}).value ?? s.date;
-          s.paidBy = ($('#sp-paid', el) || {}).value ?? s.paidBy;
-          $$('[data-pname]', el).forEach((i) => { s.people[Number(i.dataset.pname)].name = i.value; });
-          if (m.how === 'custom') {
-            $$('[data-pshare]', el).forEach((i) => { s.people[Number(i.dataset.pshare)].share = num(i.value); });
-            const me = $('#sp-myshare', el); if (me) s.myShare = num(me.value);
-          }
-          const ae = $('#sp-addexp', el); if (ae) m.addExpense = ae.checked;
-          const ct = $('#sp-cat', el); if (ct) m.cat = ct.value;
-        };
-        const draw = () => {
-          const named = s.people.map((p) => p.name.trim()).filter(Boolean);
-          if (s.paidBy !== 'me' && !named.includes(s.paidBy)) s.paidBy = 'me';
-          const custom = m.how === 'custom';
-          const quick = [...friendLedger().values()].sort((a, b) => b.last.localeCompare(a.last) || a.name.localeCompare(b.name))
-            .map((f) => f.name).filter((nm) => !named.some((x) => fkey(x) === fkey(nm))).slice(0, 10);
-          const noShareForMe = m.how === 'others' && s.paidBy === 'me';
-          form.innerHTML = `
-            <label class="field"><span>What was it for?</span><input id="sp-title" maxlength="50" autocomplete="off" placeholder="e.g. Dinner at Toit" value="${esc(s.title)}"></label>
-            <div class="row2">
-              <label class="field"><span>Total amount</span><span class="affix"><b>${esc(cur.symbol)}</b><input id="sp-total" inputmode="decimal" autocomplete="off" value="${esc(s.total)}"></span></label>
-              <label class="field"><span>Date</span><input type="date" id="sp-date" value="${s.date}"></label>
-            </div>
-            <div class="section-title" style="padding:4px 0 0">People (besides you)</div>
-            ${quick.length ? `<div class="chip-row">${quick.map((nm) => `<button class="chip" type="button" data-qf="${esc(nm)}">${ic('add')}${esc(nm)}</button>`).join('')}</div>` : ''}
-            <div class="people">${s.people.map((p, i) => `<div class="person-row"><span class="avatar" style="--h:${hueOf(fkey(p.name) || i)}">${p.name.trim() ? initial(p.name) : ic('person', 'xs')}</span>
-              <label class="field"><span>Name</span><input data-pname="${i}" maxlength="30" autocomplete="off" value="${esc(p.name)}" placeholder="Friend’s name"></label>
-              ${custom ? `<label class="field" style="max-width:120px"><span>Share</span><input data-pshare="${i}" inputmode="decimal" autocomplete="off" value="${p.share || ''}"></label>` : ''}
-              <button class="icon-btn sm" type="button" data-premove="${i}" aria-label="Remove person" ${s.people.length === 1 ? 'disabled style="opacity:.3"' : ''}>${ic('close')}</button></div>`).join('')}
-            </div>
-            <button class="btn btn-outline" type="button" id="sp-addp">${ic('person_add')}Add person</button>
-            <label class="field"><span>Paid by</span><select id="sp-paid"><option value="me">You</option>${named.map((nm) => `<option value="${esc(nm)}" ${nm === s.paidBy ? 'selected' : ''}>${esc(nm)}</option>`).join('')}</select>${ic('arrow_drop_down', 'select-ico')}</label>
-            <div class="seg" role="group" aria-label="How to split">
-              <button type="button" data-how="equal" aria-pressed="${m.how === 'equal'}">${ic('check')}Equally</button>
-              <button type="button" data-how="others" aria-pressed="${m.how === 'others'}">${ic('check')}Paid for others</button>
-              <button type="button" data-how="custom" aria-pressed="${custom}">${ic('check')}Custom</button></div>
-            <p class="hint" id="sp-each" aria-live="polite"></p>
-            ${custom ? `<label class="field"><span>Your share</span><span class="affix"><b>${esc(cur.symbol)}</b><input id="sp-myshare" inputmode="decimal" autocomplete="off" value="${s.myShare || ''}"></span></label><p class="hint" id="sp-left"></p>` : ''}
-            ${split || noShareForMe ? '' : `<label class="switch-row"><span class="txt">Add my share to expenses<small>Logs only your part, not the whole bill</small></span><span class="switch"><input type="checkbox" id="sp-addexp" ${m.addExpense ? 'checked' : ''}><i></i></span></label>
-            ${m.addExpense ? `<label class="field"><span>Category for my share</span><select id="sp-cat">${allCats('expense').map((c) => `<option value="${esc(c.id)}" ${c.id === m.cat ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}</select>${ic('arrow_drop_down', 'select-ico')}</label>` : ''}`}`;
-          updEach();
-          updLeft();
-        };
-        const updEach = () => {
-          const out = $('#sp-each', el);
-          if (!out) return;
-          const total = num($('#sp-total', el).value);
-          const names = $$('[data-pname]', el).map((i) => i.value.trim()).filter(Boolean);
-          const paidBy = $('#sp-paid', el).value;
-          if (m.how === 'custom') { out.textContent = 'Type each person’s share. They need to add up to the total.'; return; }
-          if (!(total > 0) || !names.length) {
-            out.textContent = m.how === 'equal' ? 'Everyone pays the same.' : 'Whoever paid isn’t part of it. Everyone else shares it equally.';
-            return;
-          }
-          const shares = divideBill(total, names, paidBy, m.how);
-          out.textContent = [`You ${money(shares[0])}`, ...names.map((nm, i) => `${nm} ${money(shares[i + 1])}`)].join(' · ');
-        };
-        const updPaidBy = () => {
-          const sel = $('#sp-paid', el);
-          const named = [...new Set(s.people.map((p) => p.name.trim()).filter(Boolean))];
-          const keep = named.includes(sel.value) ? sel.value : 'me';
-          sel.innerHTML = `<option value="me">You</option>${named.map((nm) => `<option value="${esc(nm)}">${esc(nm)}</option>`).join('')}`;
-          sel.value = keep;
-        };
-        const updLeft = () => {
-          const left = $('#sp-left', el);
-          if (!left) return;
-          const total = num($('#sp-total', el).value);
-          const assigned = num(($('#sp-myshare', el) || {}).value) + sum($$('[data-pshare]', el), (i) => num(i.value));
-          const diff = round2(total - assigned);
-          left.textContent = Math.abs(diff) < 0.01 ? 'Shares add up to the total.' : diff > 0 ? `${money(diff)} still to assign.` : `Shares are ${money(-diff)} more than the total.`;
-        };
-        draw();
-        el.addEventListener('input', (e) => {
-          if (e.target.dataset.pshare !== undefined || e.target.id === 'sp-myshare' || e.target.id === 'sp-total') { updLeft(); updEach(); }
-          if (e.target.dataset.pname !== undefined) {
-            const i = Number(e.target.dataset.pname);
-            const av = e.target.closest('.person-row').querySelector('.avatar');
-            s.people[i].name = e.target.value;
-            av.style.setProperty('--h', hueOf(fkey(e.target.value) || i));
-            av.innerHTML = e.target.value.trim() ? initial(e.target.value) : ic('person', 'xs');
-            updPaidBy();
-            updEach();
-          }
-        });
-        el.addEventListener('change', (e) => {
-          if (['sp-addexp', 'sp-paid'].includes(e.target.id)) { readForm(); draw(); }
-        });
-        el.addEventListener('click', async (e) => {
-          const b = e.target.closest('button');
-          if (!b) return;
-          if (b.id === 'sp-addp') { readForm(); s.people.push({ name: '', share: 0, settled: false }); draw(); const ins = $$('[data-pname]', el); ins[ins.length - 1].focus(); }
-          if (b.dataset.premove !== undefined) { readForm(); s.people.splice(Number(b.dataset.premove), 1); draw(); }
-          if (b.dataset.qf) {
-            readForm();
-            const empty = s.people.find((p) => !p.name.trim());
-            if (empty) empty.name = b.dataset.qf; else s.people.push({ name: b.dataset.qf, share: 0, settled: false });
-            draw();
-          }
-          if (b.dataset.how) { readForm(); m.how = b.dataset.how; draw(); }
-          if (b.id === 'sp-save') save();
-          if (b.id === 'sp-del') {
-            if (!(await confirmDialog('Delete this split?', `“${s.title}” and who-owes-whom for it will be removed. A logged expense for your share stays.`, 'Delete', true))) return;
-            const snapshot = JSON.parse(JSON.stringify(split));
-            commit(() => { state.splits = state.splits.filter((x) => x.id !== split.id); }, { keepSample: true });
-            sheet.close();
-            toast('Split deleted.', { label: 'Undo', run: () => commit(() => upsert(state.splits, snapshot), { keepSample: true }) });
-          }
-        });
-        function save() {
-          readForm();
-          const bad = (sel) => { const f = $(sel, el); if (f) { f.closest('.field').classList.add('invalid'); f.focus(); } };
-          const title = s.title.trim(), total = round2(num(s.total));
-          if (!title) return bad('#sp-title');
-          if (!(total > 0)) return bad('#sp-total');
-          const people = s.people.map((p) => ({ ...p, name: p.name.trim().replace(/\s+/g, ' ').slice(0, 30) })).filter((p) => p.name);
-          if (!people.length) return bad('[data-pname="0"]');
-          const clash = s.people.findIndex((p) => ['me', 'you'].includes(fkey(p.name)));
-          if (clash >= 0) { toast('Use your friend’s name. You’re already counted.'); return bad(`[data-pname="${clash}"]`); }
-          const paidBy = s.paidBy !== 'me' && people.some((p) => p.name === s.paidBy) ? s.paidBy : 'me';
-          let myShare = s.myShare;
-          if (m.how !== 'custom') {
-            const shares = divideBill(total, people.map((p) => p.name), paidBy, m.how);
-            myShare = shares[0];
-            people.forEach((p, i) => { p.share = shares[i + 1]; });
-          } else if (Math.abs(total - myShare - sum(people, (p) => p.share)) > 0.01) {
-            toast('Shares need to add up to the total.');
-            return;
-          }
-          const rec = { ...s, title: title.slice(0, 50), total, myShare, paidBy, people, date: isDateStr(s.date) ? s.date : todayStr(), ts: s.ts || Date.now() };
-          if (!split && m.addExpense) rec.cat = m.cat;
-          if (split && split.paidBy !== rec.paidBy) { people.forEach((p) => { p.settled = false; delete p.paid; }); rec.iSettled = false; delete rec.myPaid; }
-          if (rec.paidBy !== 'me') people.forEach((p) => { if (p.name === rec.paidBy) { p.settled = true; delete p.paid; } });
-          let txn = null, linked = null, dropId = null;
-          if (!split && m.addExpense && myShare > 0) {
-            txn = { id: uid(), type: 'expense', amount: myShare, cat: m.cat, mode: rec.paidBy === 'me' ? lastMode : 'upi', date: rec.date, note: rec.title, ts: Date.now(), splitId: rec.id, ...(session.user ? { by: session.user.uid } : {}) };
-            rec.txnId = txn.id;
-          }
-          // Keep the expense logged for your share in step with the split.
-          const old = split && rec.txnId ? state.txns.find((t) => t.id === rec.txnId) : null;
-          if (old && myShare > 0) linked = { ...old, amount: myShare, date: rec.date };
-          else if (old) { dropId = old.id; delete rec.txnId; }
-          const fresh = commit(() => {
-            upsert(state.splits, rec);
-            if (txn) state.txns.push(txn);
-            if (linked) upsert(state.txns, linked);
-            if (dropId) state.txns = state.txns.filter((t) => t.id !== dropId);
-          });
-          sheet.close();
-          const sync = linked && linked.amount !== old.amount ? ` Your expense is now ${money(linked.amount)}.` : dropId ? ' Your share is now zero, so its expense was removed.' : '';
-          toast((split ? `Split updated.${sync}` : `Split saved${txn ? ` · your ${money(myShare)} logged` : ''}.`) + freshNote(fresh));
-        }
-      },
-    });
-  }
   function toggleSettle(id, i) {
     const s = state.splits.find((x) => x.id === id);
     if (!s) return;
@@ -2893,7 +2788,7 @@
           if (act === 'wa') requestOnWhatsApp(f.key);
           if (act === 'pay') recordPayment(f.key);
           if (act === 'add') openTxSheet({ friends: [f.name] });
-          if (act === 'they') openSplitSheet({ preset: { paidBy: f.name, people: [{ name: f.name, share: 0, settled: false }] } });
+          if (act === 'they') openTxSheet({ friends: [f.name], paidBy: f.name });
         });
       },
     });
@@ -3037,7 +2932,7 @@
           ${session.mode === 'firebase' && !session.book ? `<button class="set-item" type="button" data-set="import-device">${ic('settings_backup_restore')}<span class="li-main"><span>Add data saved on this ${deviceWord()}</span><small>Copies entries kept here before you signed in into your account. Nothing is removed.</small></span></button>` : ''}
           ${session.book ? '' : `<button class="set-item" type="button" data-set="sample">${ic('science')}<span class="li-main"><span>Show sample data</span><small>Explore with example entries. Nothing is saved.</small></span></button>`}
           ${session.mode !== 'firebase' || !session.book || session.book.owner === session.user.uid ? `<button class="set-item danger" type="button" data-set="wipe">${ic('delete_forever')}<span class="li-main"><span>Delete all data${session.book ? ' in this book' : ''}</span><small>Removes every entry, budget, bill, goal and split${session.book ? ' for everyone in it' : ''}</small></span></button>` : ''}</div>
-        <p class="hint" style="text-align:center">Kharcha · version 1.4</p>`,
+        <p class="hint" style="text-align:center">Kharcha · version 1.5</p>`,
       onMount(el) {
         el.addEventListener('change', async (e) => {
           if (e.target.id === 'st-name') commit(() => { state.settings.name = e.target.value.trim().slice(0, 40); }, { keepSample: true });
@@ -3576,6 +3471,7 @@
     hideGate();
     lastTab = null;
     render();
+    runShortcut();
   }
   // The book this device kept before signing in: the phone's files in the app, this browser's storage on the website.
   function deviceStore() {
@@ -3877,16 +3773,9 @@
     'add-bill': () => openBillSheet(),
     'open-bill': (el) => { const b = state.bills.find((x) => x.id === el.dataset.id); if (b) openBillSheet({ bill: b }); },
     'pay-bill': (el) => payBill(el.dataset.id),
-    'add-split': () => openSplitSheet(),
-    'edit-split': (el) => { const s = state.splits.find((x) => x.id === el.dataset.id); if (s) openSplitSheet({ split: s }); },
-    'open-split': (el) => {
-      const s = state.splits.find((x) => x.id === el.dataset.id);
-      if (!s) return;
-      const t = s.txnId ? state.txns.find((x) => x.id === s.txnId) : null;
-      if (s.paidBy !== 'me') openSplitSheet({ split: s });
-      else if (t) openTxSheet({ tx: t });
-      else openTxSheet({ split: s });
-    },
+    'add-split': () => openTxSheet(),
+    'edit-split': (el) => { const s = state.splits.find((x) => x.id === el.dataset.id); if (s) openSplit(s); },
+    'open-split': (el) => { const s = state.splits.find((x) => x.id === el.dataset.id); if (s) openSplit(s); },
     settle: (el) => toggleSettle(el.dataset.id, el.dataset.i),
     'open-friend': (el) => openFriendSheet(el.dataset.key),
     'wa-request': (el) => requestOnWhatsApp(el.dataset.key),
@@ -4004,12 +3893,29 @@
   // ============================================================
   // Boot
   // ============================================================
+  // A shortcut from the app icon: open Friends, or start adding an expense.
+  let pendingShortcut = '';
+  function runShortcut(name = pendingShortcut) {
+    pendingShortcut = '';
+    if (!name || !state.loaded) { pendingShortcut = name; return; }
+    if (/^#(friends|add)$/.test(location.hash)) { try { history.replaceState(null, '', location.pathname + location.search); } catch { /* fine */ } }
+    if (name === 'friends') { ui.plan = 'split'; prefsSave(); setTab('plan'); }
+    if (name === 'add' && !sheets.length) openTxSheet();
+  }
+  function bindShortcuts() {
+    const App = nativePlugin('App');
+    if (!App) return;
+    const take = (url) => { const m = /^kharcha:\/\/(friends|add)/.exec(url || ''); if (m) runShortcut(m[1]); };
+    App.getLaunchUrl().then((r) => take(r && r.url)).catch(() => {});
+    App.addListener('appUrlOpen', (e) => take(e && e.url));
+  }
   async function boot() {
     prefsLoad();
     if (['system', 'light', 'dark'].includes(prefs.theme)) ui.theme = prefs.theme;
     if (prefs.tab) ui.tab = prefs.tab;
     const hashTab = (location.hash || '').slice(1);
     if (['home', 'txns', 'insights', 'plan', 'tools'].includes(hashTab)) ui.tab = hashTab;
+    if (['friends', 'add'].includes(hashTab)) pendingShortcut = hashTab;
     if (['budgets', 'goals', 'bills', 'split'].includes(prefs.plan)) ui.plan = prefs.plan;
     if (['calc', 'money'].includes(prefs.tools)) ui.tools = prefs.tools;
     if (['expense', 'income'].includes(prefs.insight)) ui.insight = prefs.insight;
@@ -4018,6 +3924,7 @@
     setCurrency('INR');
     bindGlobal();
     bindAndroidBack();
+    bindShortcuts();
     if (FB_CONFIG && !prefs.localOnly) {
       session.mode = 'firebase';
       showGate('loading', { text: 'Starting Kharcha…' });
@@ -4046,6 +3953,7 @@
     await loadBook();
     state.loaded = true;
     setTab(ui.tab);
+    runShortcut();
   }
   async function loadBook() {
     let docs = null;
